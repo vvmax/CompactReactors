@@ -17,4 +17,11 @@ public final class ReactorScreenLayout {
  public static float fitScale(int width,int height,ReactorTile tile) { return Math.min(1f,Math.min(Math.max(1,width-2)/(float)width(tile),Math.max(1,height-2)/(float)height(tile))); }
  private static float fitToHeight(int width,int height,int windowHeight) { return Math.min(1f,Math.min(Math.max(1,width-2)/(float)WIDTH,Math.max(1,height-2)/(float)windowHeight)); }
  public static int canvasExtent(int extent,float scale) { return Math.max(1,(int)Math.ceil(extent/scale)); }
+ static int mouseX(int pixel,int displayWidth,int canvasWidth) {
+  return pixel*canvasWidth/displayWidth;
+ }
+ static int mouseY(int pixelFromBottom,int displayHeight,int canvasHeight) {
+  // LWJGL counts from the bottom. Invert only after integer scaling, as vanilla does.
+  return canvasHeight-1-pixelFromBottom*canvasHeight/displayHeight;
+ }
 }

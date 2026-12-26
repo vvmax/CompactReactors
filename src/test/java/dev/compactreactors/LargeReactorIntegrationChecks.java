@@ -32,7 +32,7 @@ public final class LargeReactorIntegrationChecks {
    check(tile.resize(20,40,16) && !tile.resize(21,40,16) && tile.resizeError==4,"native max ignored");
    BigReactors.maximumReactorSize=64; BigReactors.maximumReactorHeight=64;
    CompactReactors.advancedMaxWidth=64; CompactReactors.advancedMaxHeight=64; CompactReactors.advancedMaxDepth=64;
-   paging(); savesAndTransfer(); legacy(); allocation();
+   paging(); scaledPointer(); savesAndTransfer(); legacy(); allocation();
   } finally {
    CompactReactors.advancedMaxWidth=oldX; CompactReactors.advancedMaxHeight=oldY; CompactReactors.advancedMaxDepth=oldZ; CompactReactors.dimension=oldDimension;
    BigReactors.maximumReactorSize=oldNativeX; BigReactors.maximumReactorHeight=oldNativeY;
@@ -78,6 +78,27 @@ public final class LargeReactorIntegrationChecks {
     check(slot.slotNumber<140 && slot.xDisplayPosition+16<ReactorScreenLayout.width(tile) && slot.yDisplayPosition+16<ReactorScreenLayout.height(tile),"network slot or position exceeds bounds");
    }
   }
+ }
+ private static void scaledPointer() {
+  AdvancedReactorTile tile=new AdvancedReactorTile();
+  check(tile.resize(30,30,30),"pointer fixture rejected");
+  ReactorContainer container=new ReactorContainer(new InventoryPlayer(null),tile);
+  container.setView(20,20);
+  container.setLayer(14);
+  // Physical pixels from the top left, followed by the expected zero-based X/Z.
+  // At 1280x720, GUI scale 2, the old hover selected slot 2 or 0 instead of 3 or 10.
+  float scale=ReactorScreenLayout.fitScale(640,360,tile);
+  int w=ReactorScreenLayout.canvasExtent(640,scale),h=ReactorScreenLayout.canvasExtent(360,scale);
+  for(int[] sample:new int[][]{{436,160,22,20},{437,160,23,20},{347,183,20,20},{347,184,20,21},{666,484,29,29}}) {
+   int x=ReactorScreenLayout.mouseX(sample[0],1280,w)-(w-ReactorScreenLayout.width(tile))/2;
+   int y=ReactorScreenLayout.mouseY(719-sample[1],720,h)-(h-ReactorScreenLayout.height(tile))/2;
+   Slot expected=container.slotForCell(PocketLayout.slot(sample[2],14,sample[3]));
+   // GuiContainer includes the one-pixel border around each 16x16 icon.
+   check(x>=expected.xDisplayPosition-1 && x<expected.xDisplayPosition+17 &&
+         y>=expected.yDisplayPosition-1 && y<expected.yDisplayPosition+17,
+         "hover missed expected cell at "+sample[0]+","+sample[1]);
+  }
+  System.out.println("PASS: scaled 30x30 hover on both sides of horizontal and vertical slot boundaries");
  }
  private static void savesAndTransfer() throws Exception {
   AdvancedReactorTile tile=new AdvancedReactorTile(); tile.resize(64,64,64); tile.energy=12345; tile.pocket=71;
