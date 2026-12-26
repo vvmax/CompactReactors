@@ -5,6 +5,7 @@ import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.inventory.Slot;
+import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 @SideOnly(Side.CLIENT)
 public class ReactorGui extends GuiContainer {
@@ -91,7 +92,10 @@ public class ReactorGui extends GuiContainer {
   }
  }
  @Override public void drawScreen(int mx,int my,float partial) {
-  int localX=mx*width/Math.max(1,screenWidth),localY=my*height/Math.max(1,screenHeight);
+  // mx/my have already been rounded to Minecraft's GUI scale. Use the same
+  // single conversion from display pixels as GuiScreen.handleMouseInput.
+  int localX=ReactorScreenLayout.mouseX(Mouse.getX(),mc.displayWidth,width);
+  int localY=ReactorScreenLayout.mouseY(Mouse.getY(),mc.displayHeight,height);
   GL11.glPushMatrix();
   GL11.glScalef(screenWidth/(float)width,screenHeight/(float)height,1);
   try { drawContents(localX,localY,partial); } finally { GL11.glPopMatrix(); }
@@ -163,7 +167,7 @@ public class ReactorGui extends GuiContainer {
  }
  @Override public void handleMouseInput() {
   super.handleMouseInput();
-  int wheel=org.lwjgl.input.Mouse.getEventDWheel();
+  int wheel=Mouse.getEventDWheel();
   if(guide!=null) guide.wheel(wheel); else if(browser!=null) browser.wheel(wheel);
  }
  @Override protected void drawGuiContainerBackgroundLayer(float f,int mx,int my) {
