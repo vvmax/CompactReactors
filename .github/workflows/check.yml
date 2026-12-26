@@ -1,0 +1,33 @@
+name: CompactReactors checks
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: compactreactors-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+      - name: Fetch and verify the archived build inputs
+        run: |
+          python3 tools/download_dependencies.py
+          sha256sum --check <<'SUMS'
+          423cb469ccc0ecc31f0e4e1c309976198ccb734cdcbb7029d4bda0f18f57e8d9  gradle/wrapper/gradle-wrapper.jar
+          78831fef9733beba60c37b306a1d084e18db68a9c93efaf20f29c3f416d07e6f  tools/retrofuturagradle-1.4.1.jar
+          771df443516a2356c15c8131a15530298d56fe758a549b0d5ba043230b97c27b  libs/BigReactors-0.4.3A.jar
+          acefa71392eff745dcfd6d6d5e49b6586e2e4e103d1260f4674f622152ef6f60  libs/CoFHCore-1.7.10-3.1.4-329.jar
+          SUMS
+      - name: Build and run all checks with the Java 8 toolchain
+        run: ./gradlew --no-daemon -Porg.gradle.java.installations.paths="$JAVA_HOME_8_X64" build
