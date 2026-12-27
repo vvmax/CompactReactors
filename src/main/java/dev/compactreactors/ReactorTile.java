@@ -10,10 +10,14 @@ import net.minecraft.nbt.NBTTagList;
 import net.minecraft.tileentity.TileEntity;
 public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyProvider {
  public static final int CAPACITY=1000000;
- private final java.util.SortedMap<Integer,ItemStack> items=new java.util.TreeMap<Integer,ItemStack>();
+ private final java.util.NavigableMap<Integer,ItemStack> items=new java.util.TreeMap<Integer,ItemStack>();
  public boolean largePocket=false;
  public int limitX=32,limitY=32,limitZ=32;
  public boolean layoutPresent=false;
+ Integer nextLayoutSlot(int cursor) {
+  Integer slot=items.ceilingKey(cursor);
+  return slot!=null && slot<PocketLayout.CELLS ? slot : null;
+ }
  public java.util.List<Integer> occupiedSlots() { return new java.util.ArrayList<Integer>(items.keySet()); }
  public java.util.List<Integer> occupiedLayout() { return new java.util.ArrayList<Integer>(items.headMap(PocketLayout.CELLS).keySet()); }
  public void refreshLimits() {
@@ -35,13 +39,41 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
  public boolean boundary(int slot) { return PocketLayout.boundary(slot,sizeX(),sizeY(),sizeZ()); }
  public String dimensions() { return sizeX()+"x"+sizeY()+"x"+sizeZ(); }
  private NativeReactor nativeReactor;
+ final PocketOperation operation=new PocketOperation();
+ private long retryAt;
+ private boolean connect() {
+  long now=worldObj.getTotalWorldTime();
+  if(now<retryAt) return false;
+  if(!bridge().indexLayout()) return false;
+  if(bridge().connect()) return true;
+  retryAt=now+20;
+  return false;
+ }
+ private void advanceOperation() {
+  if(!connect()) { status=4; return; }
+  boolean removing=operation.removing();
+  status=1;
+  if(!operation.advance(sizeX(),sizeY(),sizeZ(),bridge(),256)) {
+   retryAt=worldObj.getTotalWorldTime()+20;
+   status=4;
+  }
+  if(!operation.busy() && removing) {
+   releaseBridge();
+   deployed=false;
+   enabled=false;
+   fuel=waste=heat=0;
+   status=0;
+  }
+  markDirty();
+ }
  // Status: 0 editing, 1 assembling/invalid, 2 ready, 3 running, 4 chunk ticket unavailable.
  private NativeReactor bridge() { if(nativeReactor==null) nativeReactor=new NativeReactor(this); return nativeReactor; }
  @Override public void updateEntity() {
   if(worldObj.isRemote) return;
   production=0;
-  if(deployed) {
-   if(!bridge().connect()) status=4;
+  if(operation.busy()) advanceOperation();
+  else if(deployed) {
+   if(!connect()) status=4;
    else {
     erogenousbeef.bigreactors.common.multiblock.MultiblockReactor r=bridge().controller();
     if(r==null || !r.isAssembled()) status=1;
@@ -68,6 +100,10 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
   markDirty();
  }
  public void action(int id) {
+  if(operation.busy()) {
+   if(id==4 && !operation.removing()) { operation.remove(); retryAt=0; markDirty(); }
+   return;
+  }
   if(id==0 && deployed) enabled=!enabled;
   if(id==1) insertion=Math.max(0,insertion-10);
   if(id==2) insertion=Math.min(100,insertion+10);
@@ -75,9 +111,9 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
    if(!isAdvanced() && size>unlockedSize()) resizeError=2;
    else if(!withinConfig(sizeX(),sizeY(),sizeZ())) resizeError=5;
    else if(!withinNativeLimit(sizeX(),sizeY(),sizeZ())) resizeError=4;
-   else if(bridge().connect()) { bridge().build(); deployed=true; enabled=false; resizeError=0; }
+   else { operation.start(); deployed=true; enabled=false; resizeError=0; status=1; }
   }
-  if(id==4 && deployed && !enabled) { bridge().destroy(true); deployed=false; enabled=false; fuel=0; waste=0; heat=0; }
+  if(id==4 && deployed && !enabled) { operation.remove(); status=1; }
   if(!isAdvanced() && (id==5 || id==6)) resize(size+(id==5?-2:2));
   if(isAdvanced() && id>=40 && id<=45) {
    int axis=(id-40)/2,delta=id%2==0?-1:1;
@@ -117,7 +153,40 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
   markDirty(); return resizeError==0;
  }
  public void drop(ItemStack s) { worldObj.spawnEntityInWorld(new net.minecraft.entity.item.EntityItem(worldObj,xCoord+.5,yCoord+.5,zCoord+.5,s)); }
- public void removed() { if(deployed) { bridge().destroy(true); deployed=false; } }
+ boolean tryDrop(ItemStack stack) {
+  return worldObj.spawnEntityInWorld(new net.minecraft.entity.item.EntityItem(worldObj,
+      xCoord+.5,yCoord+.5,zCoord+.5,stack.copy()));
+ }
+ void releaseBridge() { if(nativeReactor!=null) nativeReactor.close(); }
+ public void removed() {
+  enabled=false;
+  releaseBridge();
+  if(deployed) operation.remove();
+  if(operation.busy() || !items.isEmpty()) PocketCleanup.enqueue(this);
+ }
+ // Detached jobs return a bounded number of merged stacks at the original position.
+ boolean cleanup() {
+  if(operation.busy()) { advanceOperation(); return false; }
+  if(worldObj.getTotalWorldTime()<retryAt) return false;
+  int visits=0;
+  for(int drops=0; drops<8 && !items.isEmpty() && visits<256; drops++) {
+   ItemStack batch=items.get(items.firstKey()).copy();
+   batch.stackSize=0;
+   java.util.List<Integer> keys=new java.util.ArrayList<Integer>();
+   for(java.util.Map.Entry<Integer,ItemStack> entry:items.entrySet()) {
+    ItemStack stack=entry.getValue();
+    if(!stack.isItemEqual(batch) || !ItemStack.areItemStackTagsEqual(stack,batch)
+        || batch.stackSize+stack.stackSize>Math.min(64,batch.getMaxStackSize())) break;
+    keys.add(entry.getKey());
+    batch.stackSize+=stack.stackSize;
+    if(++visits>=256) break;
+   }
+   if(keys.isEmpty()) { keys.add(items.firstKey()); batch=items.get(items.firstKey()); }
+   if(!tryDrop(batch)) { retryAt=worldObj.getTotalWorldTime()+100; return false; }
+   for(Integer key:keys) items.remove(key);
+  }
+  return items.isEmpty();
+ }
  @Override public void invalidate() { if(nativeReactor!=null) nativeReactor.close(); super.invalidate(); }
  @Override public void onChunkUnload() { if(nativeReactor!=null) nativeReactor.close(); super.onChunkUnload(); }
  @Override public int getSizeInventory() { return PocketLayout.INVENTORY; }
@@ -153,7 +222,7 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
  @Override public int getEnergyStored(ForgeDirection side) { return energy; }
  @Override public int getMaxEnergyStored(ForgeDirection side) { return CAPACITY; }
  @Override public void writeToNBT(NBTTagCompound n) {
-  super.writeToNBT(n); NBTTagList list=new NBTTagList();
+  super.writeToNBT(n); operation.write(n); n.setInteger("Waste",waste); n.setInteger("Heat",heat); NBTTagList list=new NBTTagList();
   for(int i:items.keySet()) { NBTTagCompound t=new NBTTagCompound(); t.setInteger("Slot",i); items.get(i).writeToNBT(t); list.appendTag(t); }
   n.setInteger("LayoutVersion",5); n.setBoolean("LargePocket",largePocket); n.setInteger("Size",size); n.setInteger("SizeX",sizeX()); n.setInteger("SizeY",sizeY()); n.setInteger("SizeZ",sizeZ()); n.setTag("Items",list); n.setInteger("Energy",energy); n.setInteger("Fuel",fuel); n.setInteger("Insertion",insertion); n.setBoolean("Enabled",enabled); n.setBoolean("Deployed",deployed); n.setInteger("Pocket",pocket);
  }
@@ -166,6 +235,8 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
   if(isAdvanced() && version>=4 && PocketLayout.validShape(n.getInteger("SizeX"),n.getInteger("SizeY"),n.getInteger("SizeZ"))) {
    width=n.getInteger("SizeX"); height=n.getInteger("SizeY"); depth=n.getInteger("SizeZ");
   }
+  operation.read(n,sizeX()*sizeY()*sizeZ());
+  waste=Math.max(0,n.getInteger("Waste")); heat=Math.max(0,n.getInteger("Heat"));
   resizeError=0;
   // Preserve existing 0.1.0 reactors, including the previously implicit shell.
   if(legacy) {
@@ -186,6 +257,6 @@ public class ReactorTile extends TileEntity implements ISidedInventory, IEnergyP
     if(stack!=null) setInventorySlotContents(i,stack);
    }
   }
-  energy=Math.max(0,Math.min(CAPACITY,n.getInteger("Energy"))); fuel=Math.max(0,n.getInteger("Fuel")); insertion=Math.max(0,Math.min(100,n.getInteger("Insertion"))); enabled=n.getBoolean("Enabled"); deployed=n.getBoolean("Deployed"); pocket=n.hasKey("Pocket")?n.getInteger("Pocket"):-1;
+  energy=Math.max(0,Math.min(CAPACITY,n.getInteger("Energy"))); fuel=Math.max(0,n.getInteger("Fuel")); insertion=Math.max(0,Math.min(100,n.getInteger("Insertion"))); enabled=n.getBoolean("Enabled"); deployed=operation.busy() || n.getBoolean("Deployed"); pocket=n.hasKey("Pocket")?n.getInteger("Pocket"):-1;
  }
 }

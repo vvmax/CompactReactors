@@ -35,6 +35,9 @@ public class CompactReactors {
   net.minecraftforge.common.ForgeChunkManager.setForcedChunkLoadingCallback(this,new NativeReactor.RestoreTickets());
  }
  @EventHandler public void init(FMLInitializationEvent e) {
+  PocketCleanup.Ticker cleanup=new PocketCleanup.Ticker();
+  cpw.mods.fml.common.FMLCommonHandler.instance().bus().register(cleanup);
+  net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(cleanup);
   CatalogNetwork.init();
   reactor=new ReactorBlock();
   GameRegistry.registerBlock(reactor,"compact_reactor");

@@ -14,7 +14,7 @@ import net.minecraft.world.WorldServer;
 import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.ForgeChunkManager;
-final class NativeReactor {
+final class NativeReactor implements PocketOperation.Step {
  private final ReactorTile owner;
  private ForgeChunkManager.Ticket ticket;
  private WorldServer world;
@@ -22,6 +22,20 @@ final class NativeReactor {
  private int controllerIndex=-1;
  private final java.util.List<Integer> accessIndices=new java.util.ArrayList<Integer>();
  NativeReactor(ReactorTile owner) { this.owner=owner; }
+ private int indexCursor;
+ // The layout is locked while deployed. Fuel and waste may change, so avoid a live iterator.
+ boolean indexLayout() {
+  if(indexCursor>=PocketLayout.CELLS) return true;
+  for(int n=0;n<256;n++) {
+   Integer slot=owner.nextLayoutSlot(indexCursor);
+   if(slot==null) { indexCursor=PocketLayout.CELLS; return true; }
+   ItemStack stack=owner.getStackInSlot(slot);
+   if(controllerIndex<0 && Parts.part(stack,1)) controllerIndex=slot;
+   if(Parts.part(stack,4)) accessIndices.add(slot);
+   indexCursor=slot+1;
+  }
+  return indexCursor>=PocketLayout.CELLS;
+ }
  boolean connect() {
   if(owner.pocket<0) { owner.pocket=PocketIds.allocate(); owner.markDirty(); }
   if(world==null) {
@@ -35,11 +49,6 @@ final class NativeReactor {
    int spanX=PocketLayout.chunkSpan(owner.sizeX()),spanZ=PocketLayout.chunkSpan(owner.sizeZ());
    if(ticket.getChunkListDepth()>0 && spanX*spanZ>ticket.getChunkListDepth()) { ForgeChunkManager.releaseTicket(ticket); ticket=null; world=null; return false; }
    for(int dz=0;dz<spanZ;dz++) for(int dx=0;dx<spanX;dx++) ForgeChunkManager.forceChunk(ticket,new ChunkCoordIntPair(cx+dx,cz+dz));
-   controllerIndex=-1; accessIndices.clear();
-   for(int i:owner.occupiedLayout()) {
-    if(controllerIndex<0 && Parts.part(owner.getStackInSlot(i),1)) controllerIndex=i;
-    if(Parts.part(owner.getStackInSlot(i),4)) accessIndices.add(i);
-   }
   }
   return true;
  }
@@ -61,19 +70,22 @@ final class NativeReactor {
   }
   return ports;
  }
- void build() {
-  // Enclose the structure before placing source liquids; ticking remains native to BR/Forge.
-  for(int dy=0;dy<owner.sizeY();dy++) for(int dz=0;dz<owner.sizeZ();dz++) for(int dx=0;dx<owner.sizeX();dx++) { int i=PocketLayout.slot(dx,dy,dz);
-   ItemStack stack=owner.contains(i)?owner.getStackInSlot(i):null;
-   Block liquid=LiquidCoolants.blockForCell(stack);
-   Block block=stack==null || liquid!=null?Blocks.air:Block.getBlockFromItem(stack.getItem());
-   int meta=stack==null || liquid!=null?0:stack.getItem().getMetadata(stack.getItemDamage());
-   world.setBlock(x+PocketLayout.x(i),64+PocketLayout.y(i),z+PocketLayout.z(i),block,meta,3);
+ @Override public boolean visit(int phase,int slot) {
+  int bx=x+PocketLayout.x(slot), by=64+PocketLayout.y(slot), bz=z+PocketLayout.z(slot);
+  if(phase==PocketOperation.CLEAR)
+   return world.getBlock(bx,by,bz)==Blocks.air || world.setBlockToAir(bx,by,bz);
+  ItemStack stack=owner.getStackInSlot(slot);
+  Block liquid=LiquidCoolants.blockForCell(stack);
+  if(phase==PocketOperation.LIQUIDS) {
+   if(liquid==null) return true;
+   return place(bx,by,bz,liquid,0);
   }
-  for(int i:owner.occupiedLayout()) {
-   Block liquid=owner.contains(i)?LiquidCoolants.blockForCell(owner.getStackInSlot(i)):null;
-   if(liquid!=null) world.setBlock(x+PocketLayout.x(i),64+PocketLayout.y(i),z+PocketLayout.z(i),liquid,0,3);
-  }
+  if(stack==null || liquid!=null) return place(bx,by,bz,Blocks.air,0);
+  return place(bx,by,bz,Block.getBlockFromItem(stack.getItem()),stack.getItem().getMetadata(stack.getItemDamage()));
+ }
+ private boolean place(int bx,int by,int bz,Block block,int meta) {
+  return (world.getBlock(bx,by,bz)==block && world.getBlockMetadata(bx,by,bz)==meta)
+      || world.setBlock(bx,by,bz,block,meta,3);
  }
  void transfer() {
   for(TileEntityReactorAccessPort p:ports()) {
@@ -92,22 +104,36 @@ final class NativeReactor {
  }
  private boolean same(ItemStack a,ItemStack b) { return a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a,b); }
  // Drain native inventories before removing the service structure. BR owns tank accounting.
- void destroy(boolean drops) {
-  if(!connect()) return;
+ @Override public boolean drain() {
   MultiblockReactor r=controller();
+  if(r==null && (owner.fuel>0 || owner.waste>0)) return false;
+  java.util.List<TileEntityReactorAccessPort> ports=ports();
   if(r!=null) {
    r.setActive(false);
-   for(int i=0;i<4;i++) { for(TileEntityReactorAccessPort p:ports()) r.ejectWaste(false,new erogenousbeef.core.common.CoordTriplet(p.xCoord,p.yCoord,p.zCoord)); drainPorts(drops); r.ejectFuel(false,null); drainPorts(drops); }
-   r.ejectWaste(true,null); r.ejectFuel(true,null);
+   // BR 0.4.3A only falls back to inlet ports when no target is specified.
+   r.ejectWaste(false,null);
+   if(!drainPorts(ports)) return false;
+   r.ejectFuel(false,null);
+   if(!drainPorts(ports)) return false;
+   // Continue next tick if there are still complete ingots in the native tanks.
+   if(r.getFuelAmount()>=1000 || r.getWasteAmount()>=1000) return false;
+   r.ejectWaste(true,null);
+   r.ejectFuel(true,null);
   }
-  drainPorts(drops);
-  for(int dy=0;dy<owner.sizeY();dy++) for(int dz=0;dz<owner.sizeZ();dz++) for(int dx=0;dx<owner.sizeX();dx++) world.setBlockToAir(x+dx,64+dy,z+dz);
-  close();
+  return drainPorts(ports);
  }
- private void drainPorts(boolean drops) {
-  for(TileEntityReactorAccessPort p:ports()) {
-  for(int i=0;i<p.getSizeInventory();i++) { ItemStack s=p.getStackInSlot(i); if(s!=null) { if(drops) owner.drop(s.copy()); p.setInventorySlotContents(i,null); } }
- }
+ private boolean drainPorts(List<TileEntityReactorAccessPort> ports) {
+  for(TileEntityReactorAccessPort p:ports) {
+   for(int i=0;i<p.getSizeInventory();i++) {
+    ItemStack s=p.getStackInSlot(i);
+    if(s!=null) {
+     if(!owner.tryDrop(s)) return false;
+     p.setInventorySlotContents(i,null);
+     p.markDirty();
+    }
+   }
+  }
+  return true;
  }
  void markDirty() {
   if(world!=null) for(int dz=0;dz<PocketLayout.chunkSpan(owner.sizeZ());dz++) for(int dx=0;dx<PocketLayout.chunkSpan(owner.sizeX());dx++) world.getChunkFromBlockCoords(x+dx*16,z+dz*16).setChunkModified();
@@ -115,7 +141,7 @@ final class NativeReactor {
  void close() {
   MultiblockReactor r=controller(); if(r!=null) { r.setActive(false); markDirty(); }
   if(ticket!=null) ForgeChunkManager.releaseTicket(ticket);
-  ticket=null; world=null; controllerIndex=-1; accessIndices.clear();
+  ticket=null; world=null; indexCursor=0; controllerIndex=-1; accessIndices.clear();
  }
  static class RestoreTickets implements ForgeChunkManager.LoadingCallback {
   @Override public void ticketsLoaded(List<ForgeChunkManager.Ticket> tickets,World w) {

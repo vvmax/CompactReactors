@@ -32,12 +32,35 @@ public final class LargeReactorIntegrationChecks {
    check(tile.resize(20,40,16) && !tile.resize(21,40,16) && tile.resizeError==4,"native max ignored");
    BigReactors.maximumReactorSize=64; BigReactors.maximumReactorHeight=64;
    CompactReactors.advancedMaxWidth=64; CompactReactors.advancedMaxHeight=64; CompactReactors.advancedMaxDepth=64;
-   paging(); scaledPointer(); savesAndTransfer(); legacy(); allocation();
+   incremental(); paging(); scaledPointer(); savesAndTransfer(); legacy(); allocation();
   } finally {
    CompactReactors.advancedMaxWidth=oldX; CompactReactors.advancedMaxHeight=oldY; CompactReactors.advancedMaxDepth=oldZ; CompactReactors.dimension=oldDimension;
    BigReactors.maximumReactorSize=oldNativeX; BigReactors.maximumReactorHeight=oldNativeY;
   }
   System.out.println("PASS: configurable 32/64 axis limits, 10x10 pages covering every 64-cube cell, high-index integer NBT, bounded vanilla packets, old service origins and multi-chunk isolation");
+ }
+ private static void incremental() {
+  final int[] seen=new int[5];
+  PocketOperation.Step step=new PocketOperation.Step() {
+   public boolean drain(){return ++seen[3]>1;}
+   public boolean visit(int phase,int slot){
+    check(slot==seen[phase]++,"skipped or repeated cell");
+    return true;
+   }
+  };
+  PocketOperation op=new PocketOperation();
+  op.start();
+  op.advance(64,64,64,step,256);
+  check(seen[1]==256 && op.busy(),"construction was not bounded");
+  NBTTagCompound save=new NBTTagCompound(); op.write(save);
+  op=new PocketOperation();op.read(save,262144);
+  while(op.busy()) op.advance(64,64,64,step,256);
+  check(seen[1]==262144 && seen[2]==262144,"incomplete enclosure");
+  op.remove();
+  check(!op.advance(64,64,64,step,256) && op.removing() && seen[4]==0,"failed drain lost lock");
+  op.write(save);op=new PocketOperation();op.read(save,262144);
+  while(op.busy()) op.advance(64,64,64,step,256);
+  check(seen[4]==262144 && seen[3]==2,"cleanup did not resume");
  }
  private static void config() throws Exception {
   java.lang.reflect.Field home=cpw.mods.fml.relauncher.FMLInjectionData.class.getDeclaredField("minecraftHome"); home.setAccessible(true); home.set(null,new File("build/large-tests"));
