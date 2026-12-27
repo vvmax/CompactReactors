@@ -38,8 +38,7 @@ public class ReactorBlock extends BlockContainer {
  @Override public void breakBlock(World w,int x,int y,int z,Block b,int meta) {
   TileEntity te=w.getTileEntity(x,y,z);
   if(!w.isRemote && te instanceof ReactorTile) {
-   ReactorTile t=(ReactorTile)te; t.removed();
-   for(int i:t.occupiedSlots()) { ItemStack s=t.getStackInSlot(i); if(s!=null) { w.spawnEntityInWorld(new EntityItem(w,x+.5,y+.5,z+.5,s.copy())); t.setInventorySlotContents(i,null); } }
+   ((ReactorTile)te).removed();
   }
   super.breakBlock(w,x,y,z,b,meta);
  }
